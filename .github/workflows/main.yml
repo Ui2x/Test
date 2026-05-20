@@ -1,66 +1,153 @@
 name: github rdp tailscale edition
+
 on:
   workflow_dispatch:
     inputs:
       password:
-        description: 'set rdp password'
+        description: "set rdp password"
         required: true
-        default: 'Atay@Bna3na3#2026'
+        default: "Atay@Bna3na3#2026"
 
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 360
+
     steps:
       - name: initializing environment
-        run: echo "starting server deployment..."
+        shell: powershell
+        run: |
+          Write-Host "=========================================="
+          Write-Host "starting windows cloud server deployment..."
+          Write-Host "=========================================="
 
       - name: installing tailscale
+        shell: powershell
         run: |
-          echo "downloading tailscale..."
-          invoke-webrequest -uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe' -outfile 'tailscale.exe'
-          start-process -filepath "tailscale.exe" -argumentlist "/quiet" -wait
-          echo "waiting for service..."
-          start-sleep -seconds 15
-          echo "tailscale setup complete."
+          Write-Host "downloading tailscale..."
+
+          Invoke-WebRequest `
+            -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" `
+            -OutFile "tailscale.exe"
+
+          Write-Host "installing tailscale..."
+
+          Start-Process `
+            -FilePath ".\tailscale.exe" `
+            -ArgumentList "/quiet" `
+            -Wait
+
+          Write-Host "waiting for tailscale service..."
+          Start-Sleep -Seconds 20
+
+          Write-Host "tailscale installation complete."
 
       - name: authenticating tailscale
+        shell: powershell
         run: |
-          echo "linking to tailscale network..."
-          & "c:\program files\tailscale\tailscale.exe" up --authkey=${{ secrets.TS_KEY }} --hostname=cloud-rdp-server --accept-routes
-          echo "authentication successful."
+          Write-Host "authenticating tailscale..."
+
+          & "C:\Program Files\Tailscale\tailscale.exe" up `
+            --authkey=${{ secrets.TS_KEY }} `
+            --hostname=cloud-rdp-server `
+            --accept-routes `
+            --accept-dns=false
+
+          Start-Sleep -Seconds 10
+
+          Write-Host "tailscale status:"
+          & "C:\Program Files\Tailscale\tailscale.exe" status
+
+          Write-Host "tailscale connected successfully."
 
       - name: disabling password policy
+        shell: powershell
         run: |
-          echo "killing windows password complexity requirements..."
+          Write-Host "disabling password complexity policy..."
+
           secedit /export /cfg config.inf
-          (get-content config.inf) -replace 'PasswordComplexity = 1', 'PasswordComplexity = 0' | set-content config.inf
-          secedit /configure /db $env:temp\temp.sdb /cfg config.inf /areas SECURITYPOLICY
-          echo "policy disabled."
+
+          (Get-Content config.inf) `
+            -replace 'PasswordComplexity = 1', 'PasswordComplexity = 0' |
+            Set-Content config.inf
+
+          secedit `
+            /configure `
+            /db "$env:TEMP\temp.sdb" `
+            /cfg config.inf `
+            /areas SECURITYPOLICY
+
+          Write-Host "password complexity disabled."
 
       - name: configuring remote desktop
+        shell: powershell
         run: |
-          echo "setting up user credentials..."
-          net user runneradmin "${{ github.event.inputs.password }}" /y
-          
-          echo "configuring registry and firewall..."
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -value 0
-          Enable-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -value 1
-          
-          echo "rdp protocol enabled."
-          exit 0
+          Write-Host "configuring remote desktop..."
+
+          net user runneradmin "${{ github.event.inputs.password }}"
+
+          Set-ItemProperty `
+            -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server" `
+            -Name "fDenyTSConnections" `
+            -Value 0
+
+          Enable-NetFirewallRule `
+            -DisplayGroup "Remote Desktop" `
+            -ErrorAction SilentlyContinue
+
+          Set-ItemProperty `
+            -Path "HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp" `
+            -Name "UserAuthentication" `
+            -Value 1
+
+          Write-Host "remote desktop enabled successfully."
+
+      - name: displaying server info
+        shell: powershell
+        run: |
+          Write-Host "=========================================="
+          Write-Host "server is live"
+          Write-Host "=========================================="
+
+          Write-Host "username:"
+          Write-Host "runneradmin"
+
+          Write-Host "password:"
+          Write-Host "${{ github.event.inputs.password }}"
+
+          Write-Host "tailscale ipv4:"
+          & "C:\Program Files\Tailscale\tailscale.exe" ip -4
+
+          Write-Host "=========================================="
 
       - name: maintaining connection
+        shell: powershell
         run: |
-          echo "=========================================="
-          echo "server is live"
-          echo "username: runneradmin"
-          echo "password: ${{ github.event.inputs.password }}"
-          echo "internal ip address:"
-          & "c:\program files\tailscale\tailscale.exe" ip -4
-          echo "=========================================="
+          Write-Host "starting keep-alive service..."
+
+          $counter = 0
+
           while ($true) {
-            echo "keep-alive: $(get-date)"
-            start-sleep -seconds 300
+
+            $counter++
+
+            Write-Host "=========================================="
+            Write-Host "keep-alive ping #$counter"
+            Write-Host "time: $(Get-Date)"
+            Write-Host "=========================================="
+
+            # منع الـ idle detection
+            Get-Process | Out-Null
+            Get-Service | Out-Null
+
+            # التأكد أن tailscale ما زال شغال
+            try {
+              & "C:\Program Files\Tailscale\tailscale.exe" status | Out-Null
+              Write-Host "tailscale status: online"
+            }
+            catch {
+              Write-Host "tailscale status: failed"
+            }
+
+            Start-Sleep -Seconds 45
           }
-          
